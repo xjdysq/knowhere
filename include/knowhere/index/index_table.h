@@ -90,6 +90,9 @@ static std::set<std::pair<std::string, VecType>> legal_knowhere_index = {
     {IndexEnum::INDEX_HNSW, VecType::VECTOR_INT8},
     {IndexEnum::INDEX_HNSW, VecType::VECTOR_BINARY},
 
+    // favor
+    {IndexEnum::INDEX_FAVOR, VecType::VECTOR_FLOAT},
+
     {IndexEnum::INDEX_HNSW_SQ, VecType::VECTOR_FLOAT},
     {IndexEnum::INDEX_HNSW_SQ, VecType::VECTOR_FLOAT16},
     {IndexEnum::INDEX_HNSW_SQ, VecType::VECTOR_BFLOAT16},

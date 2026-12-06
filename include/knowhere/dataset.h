@@ -26,6 +26,7 @@
 #include "comp/index_param.h"
 #include "knowhere/comp/search_hint.h"
 #include "knowhere/range_util.h"
+#include "knowhere/favor_types.h"
 #include "knowhere/sparse_utils.h"
 
 namespace knowhere {
@@ -77,6 +78,41 @@ class DataSet : public std::enable_shared_from_this<const DataSet> {
  public:
     using Var = std::variant<const float*, const size_t*, const int64_t*, const void*, int64_t, std::string, std::any>;
     DataSet() = default;
+
+    void
+    SetFavorPredicates(std::shared_ptr<const FavorPredicateSet> value) {
+        std::unique_lock lock(mutex_);
+        data_[meta::FAVOR_PREDICATES] = Var(std::in_place_type<std::any>, std::move(value));
+    }
+
+    std::shared_ptr<const FavorPredicateSet>
+    GetFavorPredicates() const {
+        std::shared_lock lock(mutex_);
+        auto it = data_.find(meta::FAVOR_PREDICATES);
+        if (it == data_.end()) return nullptr;
+        auto holder = std::get_if<std::any>(&it->second);
+        auto value = std::any_cast<std::shared_ptr<const FavorPredicateSet>>(holder);
+        if (value == nullptr) throw std::invalid_argument("invalid typed FAVOR Predicates");
+        return *value;
+    }
+
+    void
+    SetFavorAttrTable(std::shared_ptr<const FavorAttributeTable> value) {
+        std::unique_lock lock(mutex_);
+        data_[meta::FAVOR_ATTR_TABLE] = Var(std::in_place_type<std::any>, std::move(value));
+    }
+
+    std::shared_ptr<const FavorAttributeTable>
+    GetFavorAttrTable() const {
+        std::shared_lock lock(mutex_);
+        auto it = data_.find(meta::FAVOR_ATTR_TABLE);
+        if (it == data_.end()) return nullptr;
+        auto holder = std::get_if<std::any>(&it->second);
+        auto value = std::any_cast<std::shared_ptr<const FavorAttributeTable>>(holder);
+        if (value == nullptr) throw std::invalid_argument("invalid typed FAVOR AttrTable");
+        return *value;
+    }
+
     void
     SetSearchHints(BatchSearchHints hints) {
         auto owned = std::make_shared<const BatchSearchHints>(std::move(hints));

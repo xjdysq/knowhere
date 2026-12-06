@@ -22,6 +22,8 @@ using IndexVersion = int32_t;
 
 namespace IndexEnum {
 
+constexpr const char* INDEX_FAVOR = "FAVOR";
+
 constexpr const char* INVALID = "";
 
 constexpr const char* INDEX_FAISS_BIN_IDMAP = "BIN_FLAT";
@@ -84,6 +86,8 @@ constexpr const char* CLUSTER_KMEANS = "KMEANS";
 }  // namespace ClusterEnum
 
 namespace meta {
+constexpr const char* FAVOR_PREDICATES = "favor_predicates";
+constexpr const char* FAVOR_ATTR_TABLE = "favor_attr_table";
 constexpr const char* INDEX_TYPE = "index_type";
 constexpr const char* METRIC_TYPE = "metric_type";
 constexpr const char* DATA_PATH = "data_path";

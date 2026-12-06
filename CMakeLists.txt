@@ -202,6 +202,20 @@ if(WITH_LIGHT)
   list(REMOVE_ITEM KNOWHERE_SRCS ${KNOWHERE_TRACER_SRCS})
 endif()
 
+# FAVOR is opt-in so baseline builds do not acquire an algorithm dependency.
+if(DEFINED FAVOR_SOURCE_DIR AND EXISTS "${FAVOR_SOURCE_DIR}/include")
+  add_definitions(-DKNOWHERE_WITH_FAVOR)
+  # Keep Knowhere's fork first for existing HNSW translation units.
+  include_directories(AFTER "${FAVOR_SOURCE_DIR}/include")
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    set_source_files_properties(src/index/favor/favor.cc PROPERTIES
+      COMPILE_OPTIONS "-mavx2;-mfma;-DUSE_AVX;-DUSE_SSE;-DUSE_AVX2")
+  endif()
+else()
+  knowhere_file_glob(GLOB_RECURSE KNOWHERE_FAVOR_SRCS src/index/favor/*.cc)
+  list(REMOVE_ITEM KNOWHERE_SRCS ${KNOWHERE_FAVOR_SRCS})
+endif()
+
 set(KNOWHERE_PRIVATE_LIBS "")
 set(CARDINAL_LIBS "")
 

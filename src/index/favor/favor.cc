@@ -14,7 +14,6 @@
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <set>
 #include <shared_mutex>
 #include <sstream>
 #include <string>
@@ -56,16 +55,16 @@ Counters() {
     return counters;
 }
 
-const char*
+favor::FavorTypedOp
 FavorOperator(FavorOp op) {
     switch (op) {
-        case FavorOp::EQ: return "==";
-        case FavorOp::NE: return "!=";
-        case FavorOp::GT: return ">";
-        case FavorOp::LT: return "<";
-        case FavorOp::GE: return ">=";
-        case FavorOp::LE: return "<=";
-        case FavorOp::IN: return "IN";
+        case FavorOp::EQ: return favor::FavorTypedOp::EQ;
+        case FavorOp::NE: return favor::FavorTypedOp::NE;
+        case FavorOp::GT: return favor::FavorTypedOp::GT;
+        case FavorOp::LT: return favor::FavorTypedOp::LT;
+        case FavorOp::GE: return favor::FavorTypedOp::GE;
+        case FavorOp::LE: return favor::FavorTypedOp::LE;
+        case FavorOp::IN: return favor::FavorTypedOp::IN;
     }
     throw std::invalid_argument("Invalid FAVOR operator");
 }
@@ -187,11 +186,17 @@ class FavorIndexNode : public IndexNode {
                         }
                         bound_attr_ptr_.store(nullptr, std::memory_order_release);
                         field_id_to_attr_idx_.clear();
+                        std::vector<int64_t> fields;
+                        fields.reserve(table->columns.size());
+                        for (const auto& [field, column] : table->columns) fields.push_back(field);
+                        std::sort(fields.begin(), fields.end());
                         int attr_idx = 0;
-                        for (const auto& [field, column] : table->columns) {
+                        for (int64_t field : fields) {
+                            const auto& column = table->columns.at(field);
                             favor_index_->setAttributeColumn(attr_idx, column.data(), column.size());
                             field_id_to_attr_idx_.emplace(field, attr_idx++);
                         }
+                        favor_index_->finalizeAttributeBinding();
                         bound_attr_owner_ = table;
                         bound_attr_ptr_.store(table.get(), std::memory_order_release);
                     }
@@ -200,19 +205,24 @@ class FavorIndexNode : public IndexNode {
             }
             if (dataset->GetDim() != dim_)
                 return expected<DataSetPtr>::Err(Status::invalid_args, "FAVOR dimension changed during binding");
-            std::vector<FilterConditionWithId> conditions;
-            if (pushdown) {
-                for (const auto& predicate : predicates->conditions) {
-                    const auto it = field_id_to_attr_idx_.find(predicate.field_id);
-                    if (it == field_id_to_attr_idx_.end())
-                        return expected<DataSetPtr>::Err(Status::invalid_args, "Unbound FAVOR predicate field");
-                    std::set<float> values;
-                    if (predicate.op == FavorOp::IN)
-                        values.insert(predicate.in_values.begin(), predicate.in_values.end());
-                    else
-                        values.insert(predicate.ref_value);
-                    conditions.emplace_back(it->second, FavorOperator(predicate.op), values);
-                }
+            favor::FavorTypedCondition conds[16];
+            std::vector<favor::FavorTypedCondition> large_conds;
+            const size_t nconds = pushdown ? predicates->conditions.size() : 0;
+            auto* conds_ptr = conds;
+            if (nconds > 16) {
+                large_conds.resize(nconds);
+                conds_ptr = large_conds.data();
+            }
+            for (size_t i = 0; i < nconds; ++i) {
+                const auto& predicate = predicates->conditions[i];
+                const auto it = field_id_to_attr_idx_.find(predicate.field_id);
+                if (it == field_id_to_attr_idx_.end())
+                    return expected<DataSetPtr>::Err(Status::invalid_args, "Unbound FAVOR predicate field");
+                if (predicate.in_values.size() > std::numeric_limits<uint32_t>::max())
+                    return expected<DataSetPtr>::Err(Status::invalid_args, "Too many FAVOR inclusion values");
+                conds_ptr[i] = {static_cast<uint32_t>(it->second), FavorOperator(predicate.op),
+                               predicate.ref_value, predicate.in_values.data(),
+                               static_cast<uint32_t>(predicate.in_values.size())};
             }
             auto ids = std::make_unique<int64_t[]>(static_cast<size_t>(nq) * k);
             auto distances = std::make_unique<float[]>(static_cast<size_t>(nq) * k);
@@ -226,26 +236,14 @@ class FavorIndexNode : public IndexNode {
             auto search_one = [&](int64_t query) {
                 const auto* vector = static_cast<const float*>(dataset->GetTensor()) + query * dim_;
                 favor::FavorSearchPath path = favor::FavorSearchPath::Graph;
-                auto results = pushdown ? favor_index_->searchKnnWithEf(
-                    vector, k, ef, conditions, bitset.empty() ? nullptr : bitset.data(), bitset.size(), &path) :
-                    favor_index_->searchKnnBitset(vector, k, ef, bitset.empty() ? nullptr : bitset.data(), bitset.size());
+                favor_index_->searchKnnTyped(vector, k, ef, conds_ptr, nconds,
+                    bitset.empty() ? nullptr : bitset.data(), bitset.size(),
+                    ids.get() + query * k, distances.get() + query * k, &path);
                 if (pushdown) {
                     if (path == favor::FavorSearchPath::Scan) {
                         Counters().scan.Increment();
                     }
                     else Counters().graph.Increment();
-                }
-                std::vector<std::pair<float, favor_hnswlib::labeltype>> valid;
-                while (!results.empty()) {
-                    auto item = results.top();
-                    results.pop();
-                    if (item.second != static_cast<favor_hnswlib::labeltype>(-1) &&
-                        item.second < favor_index_->cur_element_count.load()) valid.push_back(item);
-                }
-                // Reverse max-heap output after discarding placeholders; padding stays at the end.
-                for (size_t i = 0; i < std::min(k, valid.size()); ++i) {
-                    ids[query * k + i] = static_cast<int64_t>(valid[valid.size() - 1 - i].second);
-                    distances[query * k + i] = valid[valid.size() - 1 - i].first;
                 }
             };
             if (nq == 1) {
@@ -398,9 +396,7 @@ class FavorIndexNode : public IndexNode {
         if (!favor_index_) {
             return 0;
         }
-        size_t bytes = favor_index_->max_elements_ * favor_index_->size_data_per_element_;
-        for (size_t i = 0; i < favor_index_->cur_element_count.load(); ++i)
-            bytes += favor_index_->element_levels_[i] * favor_index_->size_links_per_element_;
+        size_t bytes = favor_index_->memorySize();
         if (bound_attr_owner_) {
             bytes += bound_attr_owner_->columns.size() *
                      static_cast<size_t>(bound_attr_owner_->num_rows) * sizeof(float);
